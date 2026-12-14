@@ -36,14 +36,18 @@ class UTXO:
     output: transaction.OUTPUT 
 
 class User():
-    def __init__(self,name = "User"):
+    user_counter = 0
+    def __init__(self):
+        User.user_counter +=1
+
+        self.id = f"User-{User.user_counter}"
         pk = hashlib.sha256(secrets.token_bytes(32)).digest()
         self.private_key = pk.hex()
         vk = ecdsa.SigningKey.from_string(pk, curve=ecdsa.SECP256k1).verifying_key
         self.public_key = vk.to_string(encoding="compressed").hex()
 
         self.wallet = wallet(self.public_key,self.private_key)
-        self.miner = Miner(self.public_key,name)
+        self.miner = Miner(self.public_key,self.id)
 
 class Miner():
     def __init__(self,pub_key,name):
@@ -377,7 +381,6 @@ class UTXOset:
         key = f"{outputUTXO.tx_id}:{outputUTXO.vout}"
         self.globalUTXOset[key] = outputUTXO
 
-#class memPool:
 class mempool():
     def __init__(self):
         self.queue = []
@@ -447,8 +450,7 @@ class Node():
                 return 
             else:
                 nonce +=1   
-                
-            
+                      
 
 class Linkedlist():
     def __init__(self):
@@ -508,17 +510,8 @@ pool = mempool()
 utxoset = UTXOset()
 
 #genesis initlisation
-A = User(name = "A")
-B = User(name ="B")
-C = User(name ="C")
-gen0.add_TA(transaction(tx_id = hashlib.sha256("15_COINS_FOR_USER_A".encode()).hexdigest(),inputs = [transaction.INPUT(tx_id = "" , vout = None , scriptsig = "")], outputs = [transaction.OUTPUT(amt = 15 , scriptpubkey =f"OP_DUP OP_HASH160 {hashlib.sha256(A.public_key.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG")]))
-gen0.block_hash()
-genesis_hash_anchor = hashlib.sha256("15_COINS_FOR_USER_A".encode()).hexdigest()
-utxoset.add_UTXO(UTXO(tx_id = genesis_hash_anchor, vout = 0 , output = gen0.TD[0].outputs[0]))
-A.wallet.update_wal_bal()
 
-A.wallet.tx(ndata(aor=B.public_key,TA =10))
-
+'''''
 blockchain.network_race_active = True
 thread1 = threading.Thread(target=A.miner.mine)
 thread2 = threading.Thread(target=C.miner.mine)
@@ -537,8 +530,7 @@ balance = 0
 for r in C.wallet.bal:
     balance+= r.output.amt
 print(balance)
-
-
+'''''
 
 
 
