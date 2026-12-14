@@ -55,133 +55,62 @@ class Miner():
         self.public_key = pub_key
 
     def mine(self):
-        invalid_trans = []
-        for t in pool.queue:
-            skip_outer =False
-            for i in t.inputs: #cond 1
-                if f"{i.tx_id}:{i.vout}" in utxoset.globalUTXOset:
-                    continue
-                else:
-                    skip_outer = True
-                    invalid_trans.append(t)
-                    break
-            if skip_outer:
-                continue
-
-            sum_inputs = 0 #cond 2
-            sum_outputs = 0
-            for i in t.inputs:
-                sum_inputs += utxoset.globalUTXOset[f"{i.tx_id}:{i.vout}"].output.amt
-            for i in t.outputs:
-                sum_outputs +=i.amt
-
-            if sum_inputs >= sum_outputs:
-                continue
-            else:
-                invalid_trans.append(t)
-
-        for t in invalid_trans:
-            pool.queue.remove(t)
-
-
-        ##########################
-        invalid_trans = [] #cond 3 verification
-        for t in pool.queue:
-        
-            for focus_index,focus in enumerate(t.inputs):
-                check = True
-                raw_trans_str =str(len(t.inputs))
-                for j,i in enumerate(t.inputs):
-                    if j == focus_index:
-                        raw_trans_str += (i.tx_id + str(i.vout) + utxoset.globalUTXOset[f"{i.tx_id}:{i.vout}"].output.scriptpubkey)
-                    else:
-                        raw_trans_str += (i.tx_id + str(i.vout) + "")
-
-                raw_trans_str += str(len(t.outputs))
-                for o in t.outputs:
-                    raw_trans_str += (str(o.amt)+o.scriptpubkey)
-
-                recreated_trans_hash = hashlib.sha256(raw_trans_str.encode()).digest() #recreated raw transactional data
-
-                focus_scriptsig = focus.scriptsig
-
-                if ":" not in focus_scriptsig:
-                    invalid_trans.append(t)
-                    break
-
-                signature_hex , pubkey_hex = focus.scriptsig.split(":") #unpacking signature and sender public key
-
-                opcodes = utxoset.globalUTXOset[f"{focus.tx_id}:{focus.vout}"].output.scriptpubkey.split()
-
-                stack = []
-                stack.append(signature_hex)
-                stack.append(pubkey_hex)
-
-                for op in opcodes: #verifying if sender actually owns the receipts
-                    if op == "OP_DUP":
-                        top = stack[-1]
-                        stack.append(top)
-                    elif op == "OP_HASH160":
-                        item = stack.pop()
-                        stack.append(hashlib.sha256(item.encode()).hexdigest())
-
-                    elif op == "OP_EQUALVERIFY":
-                        targethash = stack.pop()
-                        calchash = stack.pop()
-
-                        if targethash != calchash:
-                            check = False
-                            break
-                    elif op == "OP_CHECKSIG":
-                        pubkey_test = stack.pop()
-                        sig_test = stack.pop()
-
-                        try:
-                            vk = ecdsa.VerifyingKey.from_string(bytes.fromhex(pubkey_test), curve=ecdsa.SECP256k1)
-                            vk.verify(bytes.fromhex(sig_test), recreated_trans_hash)
-                            stack.append(True)
-
-                        except ecdsa.BadSignatureError:
-                            stack.append(False)
-                            check = False
-                            break
-                    else:
-                        stack.append(op)
-
-                if not check or len(stack) == 0 or stack[-1] is not True:
-                    invalid_trans.append(t)
-                    break
-
-        for t in invalid_trans:
-            pool.queue.remove(t) 
-        ###########################
-
-        #cond 4 high transaction fee , change/size
-    
-        for t in pool.queue:
-            sum_inputs = 0 
-            sum_outputs = 0
-            for i in t.inputs:
-                sum_inputs += utxoset.globalUTXOset[f"{i.tx_id}:{i.vout}"].output.amt
-            for i in t.outputs:
-                sum_outputs +=i.amt
-
-            t.fee_rate = (sum_inputs - sum_outputs)/len(str(t.inputs)+str(t.outputs))
-
-        temp = sorted(pool.queue ,key = lambda tx: tx.fee_rate , reverse = True)
-
+        # Validate in mempool order so a child can use a valid parent's change.
+        working_utxos = dict(utxoset.globalUTXOset)
         MAX_SIZE = 3000
         c_size = 0
         confirm_trans = []
-        for t in temp:
+        invalid_trans = []
+        for t in list(pool.queue):
+            input_keys = [f"{i.tx_id}:{i.vout}" for i in t.inputs]
+            if len(set(input_keys)) != len(input_keys) or any(key not in working_utxos for key in input_keys):
+                invalid_trans.append(t)
+                continue
+            input_utxos = [working_utxos[key] for key in input_keys]
+            if sum(u.output.amt for u in input_utxos) < sum(o.amt for o in t.outputs):
+                invalid_trans.append(t)
+                continue
+
+            valid = True
+            for focus_index, focus in enumerate(t.inputs):
+                try:
+                    signature_hex, pubkey_hex = focus.scriptsig.split(":")
+                    raw = str(len(t.inputs))
+                    for index, other in enumerate(t.inputs):
+                        previous_script = input_utxos[index].output.scriptpubkey if index == focus_index else ""
+                        raw += other.tx_id + str(other.vout) + previous_script
+                    raw += str(len(t.outputs))
+                    for output in t.outputs:
+                        raw += str(output.amt) + output.scriptpubkey
+                    digest = hashlib.sha256(raw.encode()).digest()
+                    previous_script = input_utxos[focus_index].output.scriptpubkey
+                    expected_key_hash = previous_script.split()[2]
+                    if hashlib.sha256(pubkey_hex.encode()).hexdigest() != expected_key_hash:
+                        valid = False
+                        break
+                    vk = ecdsa.VerifyingKey.from_string(bytes.fromhex(pubkey_hex), curve=ecdsa.SECP256k1)
+                    vk.verify(bytes.fromhex(signature_hex), digest)
+                except (ValueError, IndexError, ecdsa.BadSignatureError):
+                    valid = False
+                    break
+            if not valid:
+                invalid_trans.append(t)
+                continue
 
             size = len(str(t.inputs)+str(t.outputs)) 
-        
-            if c_size + size <= MAX_SIZE:
-                confirm_trans.append(t)
-                c_size += size
-            else:
+            if c_size + size > MAX_SIZE:
                 continue
+            confirm_trans.append(t)
+            c_size += size
+            for key in input_keys:
+                del working_utxos[key]
+            for vout, output in enumerate(t.outputs):
+                working_utxos[f"{t.tx_id}:{vout}"] = UTXO(t.tx_id, vout, output)
+
+        for t in invalid_trans:
+            if t in pool.queue:
+                pool.queue.remove(t)
+        pool.rebuild_pending()
 
         if confirm_trans:
             c = blockchain.head 
@@ -209,16 +138,22 @@ class Miner():
             print("error: mining failed")
             return
 
-        for t in confirm_trans: #removing confirmed trans from mem pool
-            pool.pop_from_mempool(t)
-
-        for t in confirm_trans: #removing input receipts from global UTXO set
-            for i in t.inputs:
-                del utxoset.globalUTXOset[f"{i.tx_id}:{i.vout}"]
-
-        for t in candidate.TD: #adding newly generated outputs to global UTXO set
-            for index,o in enumerate(t.outputs):
-                utxoset.add_UTXO(UTXO(tx_id = t.tx_id , vout = index , output = o))
+        for t in confirm_trans:
+            if t in pool.queue:
+                pool.queue.remove(t)
+        # Apply in block order: a child may spend an output created by its parent
+        # earlier in this same block.
+        confirmed_view = dict(utxoset.globalUTXOset)
+        for t in candidate.TD:
+            if not (len(t.inputs) == 1 and t.inputs[0].tx_id == "" and t.inputs[0].vout is None):
+                for item in t.inputs:
+                    confirmed_view.pop(f"{item.tx_id}:{item.vout}", None)
+            for index, output in enumerate(t.outputs):
+                key = f"{t.tx_id}:{index}"
+                confirmed_view[key] = UTXO(t.tx_id, index, output)
+        utxoset.globalUTXOset.clear()
+        utxoset.globalUTXOset.update(confirmed_view)
+        pool.rebuild_pending()
 
         print(candidate.block_ad)
 
@@ -232,145 +167,74 @@ class wallet():
         self.bal : List[UTXO] = []
 
     def tx(self,ndata):
+        if not isinstance(ndata.TA, int) or ndata.TA <= 0:
+            print("INVALID AMOUNT!")
+            return None
+
+        owner_hash = hashlib.sha256(self.pub_key.encode()).hexdigest()
+        candidates = {}
+        reserved = pool.reserved_inputs
+        for item in self.bal:
+            key = f"{item.tx_id}:{item.vout}"
+            confirmed = utxoset.globalUTXOset.get(key)
+            if confirmed and key not in reserved and owner_hash in confirmed.output.scriptpubkey:
+                candidates[key] = confirmed
+        for key, item in pool.pending_utxos.items():
+            if key not in reserved and owner_hash in item.output.scriptpubkey:
+                candidates[key] = item
+
+        # Prefer confirmed funds; pending change is only selected if needed.
+        confirmed = [u for k, u in candidates.items() if k in utxoset.globalUTXOset]
+        pending = [u for k, u in candidates.items() if k not in utxoset.globalUTXOset]
+        selected = []
+        total = 0
+        for item in sorted(confirmed, key=lambda u: u.output.amt, reverse=True) + sorted(pending, key=lambda u: u.output.amt, reverse=True):
+            selected.append(item)
+            total += item.output.amt
+            if total >= ndata.TA:
+                break
+        if total < ndata.TA:
+            print("INSUFFICIENT BALANCE!")
+            return None
+
+        tx_inputs = [transaction.INPUT(item.tx_id, item.vout, "") for item in selected]
+        recipient_script = f"OP_DUP OP_HASH160 {hashlib.sha256(ndata.aor.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG"
+        tx_outputs = [transaction.OUTPUT(ndata.TA, recipient_script)]
+        if total > ndata.TA:
+            change_script = f"OP_DUP OP_HASH160 {owner_hash} OP_EQUALVERIFY OP_CHECKSIG"
+            tx_outputs.append(transaction.OUTPUT(total - ndata.TA, change_script))
+
         sk = ecdsa.SigningKey.from_string(bytes.fromhex(self.priv_key), curve=ecdsa.SECP256k1)
-        for t in self.bal:
-            if ndata.TA == t.output.amt:
-                self.bal.remove(t)
-                tx_input = [transaction.INPUT(tx_id = t.tx_id,vout = t.vout, scriptsig = "")]
-                tx_output = [transaction.OUTPUT(amt = ndata.TA, scriptpubkey = f"OP_DUP OP_HASH160 {hashlib.sha256(ndata.aor.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG")]
+        for focus, item in enumerate(selected):
+            raw = str(len(tx_inputs))
+            for index, tx_input in enumerate(tx_inputs):
+                script = item.output.scriptpubkey if index == focus else ""
+                raw += tx_input.tx_id + str(tx_input.vout) + script
+            raw += str(len(tx_outputs))
+            for output in tx_outputs:
+                raw += str(output.amt) + output.scriptpubkey
+            signature = sk.sign_deterministic(hashlib.sha256(raw.encode()).digest())
+            tx_inputs[focus].scriptsig = f"{signature.hex()}:{self.pub_key}"
 
-                #digital signature 
-                ds = str(len(tx_input))
-                for e in tx_input:
-                    ds += (e.tx_id + str(e.vout) + t.output.scriptpubkey)
-                ds += str(len(tx_output))
-                for e in tx_output:
-                    ds += (str(e.amt) + e.scriptpubkey)
-                
-                sighash = hashlib.sha256(ds.encode()).digest()
-                signature_bytes = sk.sign_deterministic(sighash)
-                tx_input[0].scriptsig = f"{signature_bytes.hex()}:{self.pub_key}"
-
-                #transaction id
-                tx_id_raw = str(len(tx_input))
-                for e in tx_input:
-                    tx_id_raw += (e.tx_id + str(e.vout) + e.scriptsig)
-                tx_id_raw += str(len(tx_output))
-                for e in tx_output:
-                    tx_id_raw += (str(e.amt) + e.scriptpubkey)
-
-                trans = transaction(tx_id = hashlib.sha256(tx_id_raw.encode()).hexdigest(),inputs = tx_input , outputs = tx_output)
-                pool.add_to_mempool(trans)
-                return
-
-        for t in self.bal:
-            if t.output.amt > ndata.TA:
-                self.bal.remove(t)
-                tx_input = [transaction.INPUT(tx_id = t.tx_id,vout = t.vout, scriptsig = "")]
-                tx_output = [transaction.OUTPUT(amt = ndata.TA, scriptpubkey = f"OP_DUP OP_HASH160 {hashlib.sha256(ndata.aor.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG"),transaction.OUTPUT(amt = t.output.amt - ndata.TA , scriptpubkey = f"OP_DUP OP_HASH160 {hashlib.sha256(self.pub_key.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG")]
-
-                #digital signature 
-                ds = str(len(tx_input))
-                for e in tx_input:
-                    ds += (e.tx_id + str(e.vout) + t.output.scriptpubkey)
-                ds += str(len(tx_output))
-                for e in tx_output:
-                    ds += (str(e.amt) + e.scriptpubkey)
-
-                sighash = hashlib.sha256(ds.encode()).digest()
-                signature_bytes = sk.sign_deterministic(sighash)
-                tx_input[0].scriptsig = f"{signature_bytes.hex()}:{self.pub_key}"
-                
-
-                #transaction id
-                tx_id_raw = str(len(tx_input))
-                for e in tx_input:
-                    tx_id_raw += (e.tx_id + str(e.vout) + e.scriptsig)
-                tx_id_raw += str(len(tx_output))
-                for e in tx_output:
-                    tx_id_raw += (str(e.amt) + e.scriptpubkey)
-                
-                trans = transaction(tx_id = hashlib.sha256(tx_id_raw.encode()).hexdigest(),inputs = tx_input , outputs = tx_output)
-                pool.add_to_mempool(trans)
-                return
-            
-        accum_receipt = []
-        amtacc = 0
-        
-        for t in sorted(self.bal,key=lambda utxo: utxo.output.amt, reverse = True):
-            accum_receipt.append(t)
-            amtacc += t.output.amt
-            if amtacc >= ndata.TA:
-                tx_input = []
-                for r in accum_receipt:
-                    entry = transaction.INPUT(tx_id = r.tx_id, vout = r.vout , scriptsig = "")
-                    tx_input.append(entry)
-
-                for r in accum_receipt:
-                    self.bal.remove(r)
-
-                tx_output = [transaction.OUTPUT(amt=ndata.TA , scriptpubkey = f"OP_DUP OP_HASH160 {hashlib.sha256(ndata.aor.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG")] #lock
-                if amtacc - ndata.TA > 0:
-                    tx_output.append(transaction.OUTPUT(amt=amtacc - ndata.TA , scriptpubkey = f"OP_DUP OP_HASH160 {hashlib.sha256(self.pub_key.encode()).hexdigest()} OP_EQUALVERIFY OP_CHECKSIG")) 
-
-
-                #digital signature
-                for focus in range(len(tx_input)):
-                    ds = str(len(tx_input))
-
-                    for j in range(len(tx_input)):
-                        if j == focus:
-                            ds+= (tx_input[j].tx_id + str(tx_input[j].vout) + accum_receipt[j].output.scriptpubkey) #focus input gets scriptpubkey later used for transaction
-                        else:
-                            ds+= (tx_input[j].tx_id + str(tx_input[j].vout) + tx_input[j].scriptsig)
-
-                    ds+= str(len(tx_output))
-                    for e in tx_output:
-                        ds+=(str(e.amt) + e.scriptpubkey)
-
-                    sighash = hashlib.sha256(ds.encode()).digest()
-                    signature_bytes = sk.sign_deterministic(sighash)
-                    tx_input[focus].scriptsig = f"{signature_bytes.hex()}:{self.pub_key}"
-
-                #transaction id
-                raw_tx = str(len(tx_input))
-
-                for e in tx_input:
-                    raw_tx+=(e.tx_id + str(e.vout)+ e.scriptsig)
-
-                raw_tx += str(len(tx_output))
-
-                for e in tx_output:
-                    raw_tx+=(str(e.amt) + e.scriptpubkey)
-
-                trans = transaction(tx_id = hashlib.sha256(raw_tx.encode()).hexdigest(),inputs = tx_input , outputs = tx_output)
-                pool.add_to_mempool(trans)
-                return
-
-        print("INSUFFICIENT BALANCE!")
-        return
+        raw_id = str(len(tx_inputs))
+        for tx_input in tx_inputs:
+            raw_id += tx_input.tx_id + str(tx_input.vout) + tx_input.scriptsig
+        raw_id += str(len(tx_outputs))
+        for output in tx_outputs:
+            raw_id += str(output.amt) + output.scriptpubkey
+        trans = transaction(hashlib.sha256(raw_id.encode()).hexdigest(), tx_inputs, tx_outputs)
+        if pool.add_to_mempool(trans):
+            return trans
+        print("INPUT ALREADY RESERVED!")
+        return None
 
     def update_wal_bal(self):
         target_key = hashlib.sha256(self.pub_key.encode()).hexdigest()
-        if self.initial_walletcapture == False:
-            c = blockchain.head
-            while c is not None:
-            
-                for t in c.TD:
-                    for i,o in enumerate(t.outputs):
-                        if target_key in o.scriptpubkey:
-                            self.bal.append(UTXO(tx_id = t.tx_id , vout=i , output = o))
-                c=c.next
-            self.initial_walletcapture = True
-            return
-        c = blockchain.head
-        while c.next is not None:
-            c=c.next
-
-        for t in c.TD:
-            for i,o in enumerate(t.outputs):
-                if target_key in o.scriptpubkey:
-                    self.bal.append(UTXO(tx_id = t.tx_id , vout=i , output = o))
+        # Rebuild from the authoritative confirmed set so spent outputs and
+        # duplicate wallet entries cannot survive a refresh.
+        self.bal = [item for item in utxoset.globalUTXOset.values()
+                    if target_key in item.output.scriptpubkey]
+        self.initial_walletcapture = True
 
         
 class UTXOset:
@@ -384,12 +248,40 @@ class UTXOset:
 class mempool():
     def __init__(self):
         self.queue = []
+        self.pending_utxos = {}
+        self.reserved_inputs = set()
+
+    def rebuild_pending(self):
+        """Recreate pending outputs and input reservations from queue order."""
+        self.pending_utxos = {}
+        self.reserved_inputs = set()
+        for tx in self.queue:
+            input_keys = [f"{item.tx_id}:{item.vout}" for item in tx.inputs]
+            if len(set(input_keys)) != len(input_keys):
+                continue
+            if any(key in self.reserved_inputs for key in input_keys):
+                continue
+            if any(key not in utxoset.globalUTXOset and key not in self.pending_utxos for key in input_keys):
+                continue
+            self.reserved_inputs.update(input_keys)
+            for index, output in enumerate(tx.outputs):
+                key = f"{tx.tx_id}:{index}"
+                self.pending_utxos[key] = UTXO(tx.tx_id, index, output)
         
     def add_to_mempool(self,transaction):
+        input_keys = [f"{item.tx_id}:{item.vout}" for item in transaction.inputs]
+        if len(set(input_keys)) != len(input_keys) or any(key in self.reserved_inputs for key in input_keys):
+            return False
+        if any(key not in utxoset.globalUTXOset and key not in self.pending_utxos for key in input_keys):
+            return False
         self.queue.append(transaction)
+        self.rebuild_pending()
+        return True
 
     def pop_from_mempool(self,transaction = None):
-        return self.queue.remove(transaction)
+        result = self.queue.remove(transaction)
+        self.rebuild_pending()
+        return result
         
 class Node():
     def __init__(self,parent_ad=None,difficulty =None):

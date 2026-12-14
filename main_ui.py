@@ -20,6 +20,7 @@ class WalletVisualiser(ctk.CTk):
         # Class attributes to store your backend states permanently across scenes
         self.user1 = None
         self.simulated_network_nodes = []
+        self._mempool_signature = None
         
         # S1 Frame setup
         self.s1_frame = ctk.CTkFrame(master=self, fg_color="transparent")
@@ -53,6 +54,8 @@ class WalletVisualiser(ctk.CTk):
         current_mempool_size = len(blockchain.pool.queue)
         # Update your scrollable panel frame text title header dynamically with live stats
         self.mempool_frame.configure(label_text=f"MEMORY POOL QUEUE ({current_mempool_size} UNCONFIRMED TXs)")
+        self.render_mempool()
+        self.balance_label.configure(text=f"{self.current_wallet_balance()} TOKENS")
 
         # 2. 🧱 SIMULTANEOUS CHAIN UPDATE LOGIC:
         # Check if a background miner thread found a winning block hash and flipped the race active flag to False
@@ -61,9 +64,17 @@ class WalletVisualiser(ctk.CTk):
             
             # Wipe the old cards, crawl your linked list, and instantly draw the updated 3-card layout carousel
             self.render_blockchain_carousel()
+            self.user1.wallet.update_wal_bal()
+            for peer in self.simulated_network_nodes:
+                peer.wallet.update_wal_bal()
+            if self.menu_open:
+                self.toggle_profile_menu()
+                self.toggle_profile_menu()
+            self.race_status_label.configure(text="Block added • Ready for next race", text_color="#55D68B")
             
             # Reset your central blockchain race flag switch back to True so the network can enter the next round!
             blockchain.blockchain.network_race_active = True
+            self.create_network_activity()
 
         # 3. 🔄 THE INFINITE LOOP HEARTBEAT:
         # This tells CustomTkinter to call this exact same function again in 300 milliseconds.
@@ -94,8 +105,8 @@ class WalletVisualiser(ctk.CTk):
         self.s2_frame.pack(expand=True, fill="both")
 
         self.s2_frame.grid_rowconfigure(0, weight=5)    # Small row height for Header Menu
-        self.s2_frame.grid_rowconfigure(1, weight=35)   # Row reserved for Blockchain Carousel
-        self.s2_frame.grid_rowconfigure(2, weight=60) 
+        self.s2_frame.grid_rowconfigure(1, weight=40)
+        self.s2_frame.grid_rowconfigure(2, weight=60)
 
         self.s2_frame.grid_columnconfigure(0, weight=35) # Left Control Width panel column
         self.s2_frame.grid_columnconfigure(1, weight=65)
@@ -119,7 +130,7 @@ class WalletVisualiser(ctk.CTk):
             master=self.s2_frame, 
             border_width=1, 
             border_color="#333333",
-            fg_color="#1E1E1E" 
+            fg_color="#1E1E1E"
         )
         self.carousel_frame.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=15, pady=10)
         self.carousel_frame.pack_propagate(False)
@@ -130,6 +141,16 @@ class WalletVisualiser(ctk.CTk):
         # 🛠️ INSTANTIATE CONTAINER PANEL FOR THE LOWER-LEFT CORNER (Row 2, Column 0)
         self.controls_frame = ctk.CTkFrame(master=self.s2_frame, border_width=1, border_color="#333333")
         self.controls_frame.grid(row=2, column=0, sticky="nsew", padx=(15, 7), pady=(0, 15))
+        self.balance_card = ctk.CTkFrame(self.controls_frame, fg_color="#18382E", corner_radius=12, height=66)
+        self.balance_card.pack(fill="x", padx=12, pady=(10, 7))
+        self.balance_card.pack_propagate(False)
+        self.coin_badge = ctk.CTkLabel(self.balance_card, text="₿", width=38, height=38, corner_radius=19, fg_color="#D99B2B", text_color="#17221D", font=ctk.CTkFont(size=22, weight="bold"))
+        self.coin_badge.pack(side="left", padx=(12, 10), pady=12)
+        balance_text = ctk.CTkFrame(self.balance_card, fg_color="transparent")
+        balance_text.pack(side="left", fill="y", pady=8)
+        ctk.CTkLabel(balance_text, text="YOUR WALLET", text_color="#A8C9B8", font=ctk.CTkFont(size=10, weight="bold")).pack(anchor="w")
+        self.balance_label = ctk.CTkLabel(balance_text, text="15 TOKENS", text_color="#FFFFFF", font=ctk.CTkFont(size=20, weight="bold"))
+        self.balance_label.pack(anchor="w")
 
         # 🟢 COMPONENT 4: ACTIVE NETWORK NODES RENDERING ENGINE
         users_title = ctk.CTkLabel(
@@ -138,22 +159,23 @@ class WalletVisualiser(ctk.CTk):
             font=ctk.CTkFont(size=12, weight="bold"), 
             text_color="#888888"
         )
-        users_title.pack(anchor="w", padx=15, pady=(10, 2))
+        users_title.pack(anchor="w", padx=15, pady=(4, 1))
 
         # Bundle your primary wallet alongside your backend simulation peer miners array
         all_live_nodes = [self.user1] + self.simulated_network_nodes
-        for node in all_live_nodes:
-            node_type = " (You - Wallet)" if node == self.user1 else " (Peer - Miner)"
-            node_row = ctk.CTkLabel(
-                master=self.controls_frame, 
-                text=f"🟢 {node.id}{node_type} - Key: {node.public_key[:12]}...",
-                font=ctk.CTkFont(family="Courier", size=11)
-            )
-            node_row.pack(anchor="w", padx=15, pady=1)
+        node_grid = ctk.CTkFrame(self.controls_frame, fg_color="transparent")
+        node_grid.pack(fill="x", padx=12, pady=1)
+        for index, node in enumerate(all_live_nodes):
+            node_type = "YOU" if node == self.user1 else "PEER"
+            node_chip = ctk.CTkFrame(node_grid, fg_color="#242424", corner_radius=7)
+            node_chip.grid(row=index // 2, column=index % 2, sticky="ew", padx=3, pady=2)
+            ctk.CTkLabel(node_chip, text=f"● {node.id} · {node_type}", text_color="#B9D8C5" if node == self.user1 else "#B8C4D0", font=ctk.CTkFont(size=10, weight="bold")).pack(anchor="w", padx=7, pady=5)
+        node_grid.grid_columnconfigure(0, weight=1)
+        node_grid.grid_columnconfigure(1, weight=1)
                 # 💸 TRANSACTION CONTROL INPUTS
 
         tx_title = ctk.CTkLabel(master=self.controls_frame, text="SEND TRANSFERS", font=ctk.CTkFont(size=12, weight="bold"), text_color="#888888")
-        tx_title.pack(anchor="w", padx=15, pady=(10, 2))
+        tx_title.pack(anchor="w", padx=15, pady=(3, 1))
 
         # Input field to capture the target destination receiver key
         peer_options = [node.id for node in self.simulated_network_nodes]
@@ -162,31 +184,31 @@ class WalletVisualiser(ctk.CTk):
             values=peer_options,
             height=32
         )
-        self.recipient_dropdown.pack(fill="x", padx=15, pady=4)
+        self.recipient_dropdown.pack(fill="x", padx=15, pady=2)
 
         # Input field to capture the numeric transfer token amount
-        self.amount_entry = ctk.CTkEntry(master=self.controls_frame, placeholder_text="Token Amount (e.g. 5)...", height=35)
-        self.amount_entry.pack(fill="x", padx=15, pady=5)
+        self.amount_entry = ctk.CTkEntry(master=self.controls_frame, placeholder_text="Token amount", height=32)
+        self.amount_entry.pack(fill="x", padx=15, pady=2)
 
         # Button to manually sign and submit User-1's transaction payload to the mempool
-        self.send_btn = ctk.CTkButton(master=self.controls_frame, text="Submit Transaction", height=35, command=self.handle_manual_transaction)
-        self.send_btn.pack(fill="x", padx=15, pady=10)
+        self.send_btn = ctk.CTkButton(master=self.controls_frame, text="Submit Transaction", height=32, command=self.handle_manual_transaction)
+        self.send_btn.pack(fill="x", padx=15, pady=3)
 
         # ⛏️ THE BIG CONCURRENT MINING RACE TRIGGER BUTTON
         self.mine_btn = ctk.CTkButton(
             master=self.controls_frame, 
-            text="🚀 START MINING COMPETITION", 
+            text="START MINING RACE", 
             fg_color="#27AE60", 
             hover_color="#219653",
-            height=45, 
+            height=34,
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self.trigger_randomized_miner_race # Links to our new drafting logic!
         )
-        self.mine_btn.pack(fill="x", padx=15, pady=(10, 5))
+        self.mine_btn.pack(fill="x", padx=15, pady=(3, 1))
 
         # A tracking label to display who is currently competing at the bottom of the dashboard
-        self.race_status_label = ctk.CTkLabel(master=self.controls_frame, text="Network Idle • Ready for next block race", font=ctk.CTkFont(size=12), text_color="#888888")
-        self.race_status_label.pack(pady=5)
+        self.race_status_label = ctk.CTkLabel(master=self.controls_frame, text="Network idle • Ready", font=ctk.CTkFont(size=11), text_color="#888888")
+        self.race_status_label.pack(pady=1)
 
         # 🛠️ INSTANTIATE THE SCROLLABLE MEMPOOL ON THE RIGHT SIDE (Row 2, Column 1)
         self.mempool_frame = ctk.CTkScrollableFrame(
@@ -196,6 +218,8 @@ class WalletVisualiser(ctk.CTk):
             label_text="MEMORY POOL QUEUE"
         )
         self.mempool_frame.grid(row=2, column=1, sticky="nsew", padx=(7, 15), pady=(0, 15))
+        self.status_label = ctk.CTkLabel(self.controls_frame, text="Wallet ready • Choose a peer and send tokens", text_color="#888888", wraplength=300)
+        self.status_label.pack(pady=(0, 3))
 
         # Initial trigger to draw the Genesis Block, then engage the asynchronous live monitoring heartbeat loop
         self.render_blockchain_carousel()
@@ -206,8 +230,8 @@ class WalletVisualiser(ctk.CTk):
         selected_id = self.recipient_dropdown.get()
         amount_str = self.amount_entry.get()
 
-        if not amount_str:
-            print("⚠️ Input Error: Enter a token amount.")
+        if not amount_str.strip():
+            self.status_label.configure(text="Enter a token amount.", text_color="#FF6666")
             return
 
         # Find the matching User object to grab their real public key
@@ -215,14 +239,19 @@ class WalletVisualiser(ctk.CTk):
 
         try:
             tokens_to_send = int(amount_str)
+            if tokens_to_send <= 0:
+                raise ValueError
             tx_data_payload = blockchain.ndata(aor=target_user.public_key, TA=tokens_to_send)
+            old_size = len(blockchain.pool.queue)
             new_tx = self.user1.wallet.tx(tx_data_payload)
 
-            if new_tx:
-                print(f"💸 Sent {tokens_to_send} tokens to {selected_id} ({target_user.public_key[:10]}...)")
+            if len(blockchain.pool.queue) > old_size:
+                self.status_label.configure(text=f"Transaction queued: {tokens_to_send} tokens to {selected_id}.", text_color="#55D68B")
                 self.amount_entry.delete(0, "end")
+            else:
+                self.status_label.configure(text="Insufficient balance for that amount.", text_color="#FF6666")
         except ValueError:
-            print("⚠️ Input Error: Token amount must be a number.")
+            self.status_label.configure(text="Amount must be a positive whole number.", text_color="#FF6666")
 
 
     def trigger_randomized_miner_race(self):
@@ -231,13 +260,16 @@ class WalletVisualiser(ctk.CTk):
         if len(blockchain.pool.queue) == 0:
             self.race_status_label.configure(text="❌ Aborted: No unconfirmed transactions in Mempool!", text_color="#FF3333")
             return
+        if not blockchain.blockchain.network_race_active:
+            self.race_status_label.configure(text="⛏️ A mining race is already in progress", text_color="#FFCC00")
+            return
 
         # B. DYNAMIC MINER SELECTION ENGINE
         # Group your primary user and the background simulation peers into one master network array
         master_user_pool = [self.user1] + self.simulated_network_nodes
 
         # Randomly draft exactly 3 users out of the 5 available nodes to act as the active miners for this round!
-        active_miners_drafted = random.sample(master_user_pool, 3) [2]
+        active_miners_drafted = random.sample(master_user_pool, 3)
 
         # Format their tracking string IDs cleanly to display them live at the bottom of the wireframe dashboard
         competing_ids_str = ", ".join([miner.id for miner in active_miners_drafted])
@@ -260,29 +292,62 @@ class WalletVisualiser(ctk.CTk):
             miner_thread.start()
 
     def handle_manual_transaction(self):
-        """ Captures text box string payload data entries and submits a real signed transaction to the mempool. """
-        target_address = self.recipient_entry.get()
-        amount_str = self.amount_entry.get()
-
-        if not target_address or not amount_str:
-            print("⚠️ Input Error: Transaction entry boxes cannot be blank.")
+        selected_id = self.recipient_dropdown.get()
+        target_user = next((node for node in self.simulated_network_nodes if node.id == selected_id), None)
+        amount_str = self.amount_entry.get().strip()
+        if target_user is None or not amount_str:
+            self.status_label.configure(text="Choose a peer and enter an amount.", text_color="#FF6666")
             return
-
         try:
-            tokens_to_send = int(amount_str)
-            # Call your native, cryptographic backend wallet signing pipeline!
-            tx_data_payload = blockchain.ndata(aor=target_address, TA=tokens_to_send)
-            new_tx = self.user1.wallet.tx(tx_data_payload)
-
-            if new_tx:
-                print(f"💸 Broadcast Success! Transaction {new_tx.tx_id[:16]}... pushed to mempool.")
-                # Clear out the text entry boxes automatically for your next entry setup
-                self.recipient_entry.delete(0, "end")
-                self.amount_entry.delete(0, "end")
+            amount = int(amount_str)
+            if amount <= 0:
+                raise ValueError
         except ValueError:
-            print("⚠️ Input Error: Token amount values must be valid integer numbers.")
+            self.status_label.configure(text="Amount must be a positive whole number.", text_color="#FF6666")
+            return
+        old_size = len(blockchain.pool.queue)
+        self.user1.wallet.tx(blockchain.ndata(aor=target_user.public_key, TA=amount))
+        if len(blockchain.pool.queue) > old_size:
+            self.status_label.configure(text=f"Transaction queued for {selected_id}.", text_color="#55D68B")
+            self.amount_entry.delete(0, "end")
+        else:
+            self.status_label.configure(text="Insufficient balance for that amount.", text_color="#FF6666")
 
-        
+    def render_mempool(self):
+        if not hasattr(self, "mempool_frame"):
+            return
+        signature = tuple((tx.tx_id, tuple((o.amt, o.scriptpubkey) for o in tx.outputs)) for tx in blockchain.pool.queue)
+        if signature == self._mempool_signature:
+            return
+        self._mempool_signature = signature
+        for child in self.mempool_frame.winfo_children():
+            child.destroy()
+        for index, tx in enumerate(blockchain.pool.queue, start=1):
+            outputs = ", ".join(f"{output.amt} tokens" for output in tx.outputs)
+            ctk.CTkLabel(self.mempool_frame, text=f"TX {index} • {tx.tx_id[:18]}…\nOutputs: {outputs}", justify="left", anchor="w", wraplength=520, font=ctk.CTkFont(family="Courier", size=11)).pack(fill="x", padx=8, pady=5)
+        if not blockchain.pool.queue:
+            ctk.CTkLabel(self.mempool_frame, text="No unconfirmed transactions", text_color="#888888").pack(pady=12)
+
+    def current_wallet_balance(self):
+        # The backend wallet can retain duplicate UTXO references after refreshes.
+        unique_utxos = {f"{utxo.tx_id}:{utxo.vout}": utxo for utxo in self.user1.wallet.bal}
+        return sum(utxo.output.amt for utxo in unique_utxos.values())
+
+    def create_network_activity(self):
+        """Let funded peers occasionally send a small transfer and continue the chain."""
+        for sender in self.simulated_network_nodes:
+            if not sender.wallet.bal or random.random() > 0.65:
+                continue
+            recipients = [node for node in [self.user1] + self.simulated_network_nodes if node is not sender]
+            recipient = random.choice(recipients)
+            available = sum(utxo.output.amt for utxo in sender.wallet.bal)
+            if available <= 0:
+                continue
+            amount = random.randint(1, min(3, available))
+            sender.wallet.tx(blockchain.ndata(aor=recipient.public_key, TA=amount))
+        if blockchain.pool.queue:
+            self.trigger_randomized_miner_race()
+
     def render_blockchain_carousel(self):
         """ Clears out the current carousel viewport and draws the latest 3 blocks in your chain. """
         for card in self.visible_block_cards:
@@ -300,19 +365,31 @@ class WalletVisualiser(ctk.CTk):
         for block in latest_three_blocks:
             block_card = ctk.CTkFrame(
                 master=self.carousel_frame, 
-                width=280, 
-                height=180, 
+                width=280,
+                height=190,
                 corner_radius=10, 
                 border_width=1, 
                 border_color="#444444",
                 fg_color="#2A2A2A" 
             )
-            block_card.pack(side="left", padx=15, pady=15)
+            block_card.pack(side="left", padx=12, pady=10)
             block_card.pack_propagate(False)
 
             title_text = f"GENESIS BLOCK" if block.parent_ad == "0"*64 else f"BLOCK {all_blocks.index(block)}"
             b_title = ctk.CTkLabel(master=block_card, text=title_text, font=ctk.CTkFont(size=14, weight="bold"))
-            b_title.pack(pady=(10, 5))
+            b_title.pack(pady=(7, 3))
+
+            is_genesis = all_blocks.index(block) == 0
+            reward = block.TD[0].outputs[0] if not is_genesis and block.TD and block.TD[0].outputs else None
+            winner = "Initial allocation" if is_genesis else "Unknown"
+            if reward:
+                for node in [self.user1] + self.simulated_network_nodes:
+                    key_hash = hashlib.sha256(node.public_key.encode()).hexdigest()
+                    if key_hash in reward.scriptpubkey:
+                        winner = node.id
+                        break
+            if not is_genesis:
+                ctk.CTkLabel(master=block_card, text=f"MINED BY  {winner}", font=ctk.CTkFont(size=11, weight="bold"), text_color="#FFCC66").pack(pady=2)
 
             b_hash = ctk.CTkLabel(master=block_card, text=f"HASH: {block.block_ad[:16]}...", font=ctk.CTkFont(family="Courier", size=11), text_color="#00FFCC")
             b_hash.pack(pady=2)
@@ -322,6 +399,8 @@ class WalletVisualiser(ctk.CTk):
 
             b_tx_count = ctk.CTkLabel(master=block_card, text=f"TX INHERITED: {len(block.TD)}", font=ctk.CTkFont(size=12))
             b_tx_count.pack(pady=5)
+            tx_summary = ", ".join(f"{tx.outputs[0].amt} tokens" for tx in block.TD[1:] if tx.outputs)
+            ctk.CTkLabel(master=block_card, text=tx_summary or "No user transfers", font=ctk.CTkFont(size=10), text_color="#AAAAAA", wraplength=250).pack(pady=2)
 
             self.visible_block_cards.append(block_card)
 
